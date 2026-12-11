@@ -45,7 +45,15 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => ui::show_main(app),
             "toggle" => report(service::toggle(app)),
-            "stop" => report(service::stop(app)),
+            "stop" => {
+                if app.state::<service::AppState>().snapshot().strict {
+                    if let Err(err) = service::set_strict(app, false) {
+                        eprintln!("关闭强制模式失败：{err}");
+                    }
+                } else {
+                    report(service::stop(app));
+                }
+            }
             "update" => install_from_tray(app),
             "quit" => app.exit(0),
             _ => {}
@@ -126,24 +134,52 @@ pub fn update(app: &AppHandle, snapshot: &Snapshot, phase_changed: bool) {
     };
     let _ = handles.icon.set_tooltip(Some(tooltip(snapshot)));
     if phase_changed {
-        let _ = handles.toggle.set_text(toggle_label(snapshot));
-        let _ = handles.stop.set_enabled(snapshot.phase != Phase::Idle);
+        let (label, enabled) = toggle_item(snapshot);
+        let _ = handles.toggle.set_text(label);
+        let _ = handles.toggle.set_enabled(enabled);
+        let _ = handles.stop.set_text(if snapshot.strict {
+            "关闭强制模式"
+        } else {
+            "停止"
+        });
+        let _ = handles
+            .stop
+            .set_enabled(snapshot.strict || snapshot.phase != Phase::Idle);
     }
 }
 
-fn toggle_label(snapshot: &Snapshot) -> &'static str {
-    match (snapshot.mode, snapshot.stage, snapshot.phase) {
+fn toggle_item(snapshot: &Snapshot) -> (&'static str, bool) {
+    if snapshot.strict {
+        return match (snapshot.stage, snapshot.phase) {
+            (_, Phase::Idle) => ("开始", true),
+            (Stage::Work, Phase::Running) => ("强制护眼进行中", false),
+            (Stage::Rest, Phase::Running) => ("强制锁屏休息中", false),
+            (_, Phase::Paused) => ("强制护眼进行中", false),
+            (_, Phase::Finished) => ("开始下一轮", true),
+        };
+    }
+    let label = match (snapshot.mode, snapshot.stage, snapshot.phase) {
         (_, _, Phase::Idle) => "开始",
         (_, _, Phase::Running) => "暂停",
         (_, _, Phase::Paused) => "继续",
         (Mode::Normal, _, Phase::Finished) => "重置",
         (Mode::EyeCare, Stage::Work, Phase::Finished) => "开始休息",
         (Mode::EyeCare, Stage::Rest, Phase::Finished) => "开始下一轮",
-    }
+    };
+    (label, true)
 }
 
 fn tooltip(snapshot: &Snapshot) -> String {
     let remaining = format_clock(snapshot.remaining_ms);
+    if snapshot.strict {
+        return match (snapshot.stage, snapshot.phase) {
+            (_, Phase::Idle) => "强制护眼 · 等待解锁".to_owned(),
+            (Stage::Work, Phase::Running) => format!("强制护眼 · 专注剩余 {remaining}"),
+            (Stage::Rest, Phase::Running) => format!("强制护眼 · 锁屏休息 {remaining}"),
+            (_, Phase::Paused) => format!("强制护眼 · 已暂停 {remaining}"),
+            (_, Phase::Finished) => "强制护眼 · 休息结束".to_owned(),
+        };
+    }
     match (snapshot.mode, snapshot.stage, snapshot.phase) {
         (Mode::Normal, _, Phase::Idle) => {
             format!("倒计时 · 就绪 {}", format_clock(snapshot.duration_ms))

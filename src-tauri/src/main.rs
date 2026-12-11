@@ -5,6 +5,7 @@ mod commands;
 mod download;
 mod fit;
 mod service;
+mod session;
 mod settings;
 mod sound;
 mod timer;
@@ -37,11 +38,10 @@ fn main() {
             app.manage(AppState::new(settings_path));
             app.manage(UpdateState::default());
             tray::create(app.handle())?;
-            service::spawn_ticker(app.handle().clone())?;
-            updater::spawn_checker(app.handle().clone())?;
-            service::refresh(app.handle());
 
-            // 用户手动更新后由安装程序重启：即使是开机自启动带来的 --hidden 参数也显示主窗口
+            // 先创建并按需显示主窗口，再启动强制模式计时：
+            // 这样开机自启动（--hidden）时主窗口不可见，会自动缩为悬浮窗；
+            // 用户手动打开程序时主窗口保持显示，不会被悬浮窗抢走。
             let show = !std::env::args().any(|arg| arg == HIDDEN_ARG)
                 || updater::take_show_after_update(app.handle());
             let window = ui::create_main(app.handle())?;
@@ -51,6 +51,12 @@ fn main() {
                 window.show()?;
                 window.set_focus()?;
             }
+
+            service::spawn_ticker(app.handle().clone())?;
+            session::spawn_monitor(app.handle().clone())?;
+            service::start_strict_if_unlocked(app.handle());
+            updater::spawn_checker(app.handle().clone())?;
+            service::refresh(app.handle());
             Ok(())
         })
         .on_window_event(handle_window_event)
@@ -62,6 +68,7 @@ fn main() {
             commands::resume,
             commands::advance,
             commands::stop,
+            commands::emergency_unlock,
             commands::get_settings,
             commands::update_settings,
             commands::show_main,
@@ -119,6 +126,10 @@ fn on_close_requested(window: &Window, api: &CloseRequestApi) {
             if let Err(err) = service::stop(app) {
                 eprintln!("停止倒计时失败：{err}");
             }
+        }
+        label if ui::is_lock(label) => {
+            // 强制护眼锁屏禁止 Alt+F4 等普通方式关闭；须等待 20 秒结束或长按紧急解锁
+            api.prevent_close();
         }
         _ => {}
     }

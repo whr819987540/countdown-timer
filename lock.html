@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>20-20-20 护眼休息</title>
+    <script type="module" src="/src/lock.ts"></script>
+  </head>
+  <body>
+    <!-- 图标：Phosphor Icons (MIT) -->
+    <svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" hidden>
+      <symbol id="i-eye" viewBox="0 0 256 256">
+        <path
+          fill="currentColor"
+          d="M247.31,124.76c-.35-.79-8.82-19.58-27.65-38.41C194.57,61.26,162.88,48,128,48S61.43,61.26,36.34,86.35C17.51,105.18,9,124,8.69,124.76a8,8,0,0,0,0,6.5c.35.79,8.82,19.57,27.65,38.4C61.43,194.74,93.12,208,128,208s66.57-13.26,91.66-38.34c18.83-18.83,27.3-37.61,27.65-38.4A8,8,0,0,0,247.31,124.76ZM128,168a40,40,0,1,1,40-40A40,40,0,0,1,128,168Z"
+        />
+      </symbol>
+      <symbol id="i-bell" viewBox="0 0 256 256">
+        <path
+          fill="currentColor"
+          d="M224,71.1a8,8,0,0,1-10.78-3.42,94.13,94.13,0,0,0-33.46-36.91,8,8,0,1,1,8.54-13.54,111.46,111.46,0,0,1,39.12,43.09A8,8,0,0,1,224,71.1ZM35.71,72a8,8,0,0,0,7.1-4.32A94.13,94.13,0,0,1,76.27,30.77a8,8,0,1,0-8.54-13.54A111.46,111.46,0,0,0,28.61,60.32,8,8,0,0,0,35.71,72Zm186.1,103.94A16,16,0,0,1,208,200H167.2a40,40,0,0,1-78.4,0H48a16,16,0,0,1-13.79-24.06C43.22,160.39,48,138.28,48,112a80,80,0,0,1,160,0C208,138.27,212.78,160.38,221.81,175.94ZM150.62,200H105.38a24,24,0,0,0,45.24,0Z"
+        />
+      </symbol>
+      <symbol id="i-play" viewBox="0 0 256 256">
+        <path
+          fill="currentColor"
+          d="M240,128a15.74,15.74,0,0,1-7.6,13.51L88.32,229.65a16,16,0,0,1-16.2.3A15.86,15.86,0,0,1,64,216.13V39.87a15.86,15.86,0,0,1,8.12-13.82,16,16,0,0,1,16.2.3L232.4,114.49A15.74,15.74,0,0,1,240,128Z"
+        />
+      </symbol>
+      <symbol id="i-lock-open" viewBox="0 0 256 256">
+        <path
+          fill="currentColor"
+          d="M208,80H96V56a32,32,0,0,1,32-32c15.37,0,29.2,11,32.16,25.59a8,8,0,0,0,15.68-3.18C171.32,24.15,151.2,8,128,8A48.05,48.05,0,0,0,80,56V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80Zm0,128H48V96H208V208Zm-68-56a12,12,0,1,1-12-12A12,12,0,0,1,140,152Z"
+        />
+      </symbol>
+    </svg>
+
+    <main
+      class="lock"
+      id="lock"
+      data-kind="rest"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="lock-title"
+      aria-describedby="lock-desc"
+    >
+      <div class="lock-card">
+        <p class="lock-round" id="lock-round">已完成第 1 轮专注</p>
+
+        <div class="lock-dial" id="lock-dial">
+          <svg class="lock-ring" viewBox="0 0 220 220" aria-hidden="true">
+            <circle class="lock-ring-track" cx="110" cy="110" r="100" />
+            <circle
+              class="lock-ring-progress"
+              id="lock-ring-progress"
+              cx="110"
+              cy="110"
+              r="100"
+              pathLength="100"
+            />
+          </svg>
+          <div class="lock-dial-center">
+            <svg class="lock-dial-icon" aria-hidden="true"><use href="#i-eye" /></svg>
+            <p class="lock-timer" id="lock-timer" role="timer">00:20</p>
+          </div>
+        </div>
+
+        <div class="lock-badge" id="lock-done-icon" aria-hidden="true" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-bell" /></svg>
+        </div>
+
+        <h1 class="lock-title" id="lock-title" aria-live="polite">让眼睛休息一下</h1>
+        <p class="lock-desc" id="lock-desc">看向 6 米（20 英尺）外的物体，放松眼睛</p>
+
+        <div class="lock-emergency" id="lock-emergency">
+          <button
+            type="button"
+            class="btn btn-hold"
+            id="emergency-unlock"
+            aria-describedby="lock-hint"
+          >
+            <span class="hold-fill" id="hold-fill" aria-hidden="true"></span>
+            <span class="hold-content">
+              <svg class="icon" aria-hidden="true"><use href="#i-lock-open" /></svg>
+              <span id="emergency-label">长按 2 秒紧急解锁</span>
+            </span>
+          </button>
+          <p class="hold-feedback" id="hold-feedback" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="lock-actions" id="lock-actions" hidden>
+          <button type="button" class="btn btn-primary" id="next-round">
+            <svg class="icon" aria-hidden="true"><use href="#i-play" /></svg>
+            <span>开始下一轮</span>
+          </button>
+          <button type="button" class="btn btn-secondary" id="disable-strict">
+            <svg class="icon" aria-hidden="true"><use href="#i-lock-open" /></svg>
+            <span>关闭强制模式</span>
+          </button>
+        </div>
+
+        <p class="lock-hint" id="lock-hint">紧急解锁后将重新开始一轮 20 分钟专注</p>
+      </div>
+    </main>
+  </body>
+</html>

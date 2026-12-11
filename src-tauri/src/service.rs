@@ -13,10 +13,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_autostart::ManagerExt;
 
 use crate::settings::Settings;
 use crate::timer::{Mode, Phase, Snapshot, Stage, Timer, TimerError};
-use crate::{sound, tray, ui};
+use crate::{session, sound, tray, ui};
 
 /// 前端监听的状态事件名
 pub const STATE_EVENT: &str = "timer-state";
@@ -34,8 +35,15 @@ pub struct AppState {
 impl AppState {
     pub fn new(settings_path: PathBuf) -> Self {
         let settings = Settings::load(&settings_path);
+        let timer = match eye_care_override() {
+            Some((work, rest)) => {
+                Timer::with_eye_care(settings.duration(), settings.mode, work, rest)
+            }
+            None => Timer::new(settings.duration(), settings.mode),
+        }
+        .with_strict(settings.strict_eye_care);
         Self {
-            timer: Mutex::new(Timer::new(settings.duration(), settings.mode)),
+            timer: Mutex::new(timer),
             wake: Condvar::new(),
             settings: Mutex::new(settings),
             settings_path,
@@ -64,6 +72,15 @@ impl AppState {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 仅供端到端测试缩短 20-20-20 时长（格式：`专注秒数,休息秒数`），平时为空。
+fn eye_care_override() -> Option<(Duration, Duration)> {
+    let raw = std::env::var("COUNTDOWN_TEST_EYE_CARE").ok()?;
+    let (work, rest) = raw.split_once(',')?;
+    let work = Duration::from_secs(work.trim().parse().ok()?);
+    let rest = Duration::from_secs(rest.trim().parse().ok()?);
+    Some((work, rest))
 }
 
 fn apply(
@@ -110,15 +127,81 @@ pub fn advance(app: &AppHandle) -> Result<(), TimerError> {
 }
 
 pub fn stop(app: &AppHandle) -> Result<(), TimerError> {
-    apply(app, |timer, _| {
-        timer.stop();
-        Ok(())
-    })
+    apply(app, |timer, _| timer.try_stop())
+}
+
+/// 开启或关闭强制护眼模式；开启时同步启用开机自启动，并在桌面未锁屏时立即开始 20 分钟专注。
+pub fn set_strict(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    if enabled {
+        let autolaunch = app.autolaunch();
+        if !autolaunch.is_enabled().unwrap_or(false) {
+            autolaunch
+                .enable()
+                .map_err(|err| format!("开启开机自启动失败：{err}"))?;
+        }
+    }
+    let unlocked = !session::is_locked();
+    let state = app.state::<AppState>();
+    lock(&state.timer).set_strict(enabled, unlocked, Instant::now());
+    state.wake.notify_all();
+    state.update_settings(|settings| {
+        settings.strict_eye_care = enabled;
+        if enabled {
+            settings.mode = Mode::EyeCare;
+        }
+    });
+    refresh(app);
+    Ok(())
+}
+
+/// 强制模式锁屏休息期间的紧急解锁：解锁屏幕并重新开始新一轮 20 分钟专注。
+pub fn emergency_unlock(app: &AppHandle) -> Result<(), TimerError> {
+    apply(app, Timer::emergency_unlock)
+}
+
+/// 启动时调用：若开启了强制护眼且当前桌面未锁屏，立即自动进入 20 分钟专注。
+pub fn start_strict_if_unlocked(app: &AppHandle) {
+    if session::is_locked() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    if lock(&state.timer).on_session_unlocked(Instant::now()) {
+        state.wake.notify_all();
+    }
+}
+
+/// 系统锁屏 / 休眠：强制模式下停止当前轮次，等待下次解锁重新开始 20 分钟专注。
+pub fn on_session_locked(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if lock(&state.timer).on_session_locked() {
+        state.wake.notify_all();
+        refresh(app);
+    }
+}
+
+/// 系统解锁 / 唤醒且未锁屏：强制模式下自动从头开始新一轮 20 分钟专注。
+pub fn on_session_unlocked(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if lock(&state.timer).on_session_unlocked(Instant::now()) {
+        state.wake.notify_all();
+        refresh(app);
+    }
 }
 
 /// 托盘菜单的主操作：按当前阶段执行 开始 / 暂停 / 继续 / 进入下一段。
 pub fn toggle(app: &AppHandle) -> Result<(), TimerError> {
-    let phase = lock(&app.state::<AppState>().timer).phase();
+    let (phase, strict) = {
+        let state = app.state::<AppState>();
+        let timer = lock(&state.timer);
+        (timer.phase(), timer.is_strict())
+    };
+    if strict {
+        return match phase {
+            Phase::Idle => start(app, None),
+            Phase::Finished => advance(app),
+            Phase::Running | Phase::Paused => Err(TimerError::StrictModeActive),
+        };
+    }
     match phase {
         Phase::Idle => start(app, None),
         Phase::Running => pause(app),
@@ -147,7 +230,7 @@ fn publish(app: &AppHandle) {
     let state = app.state::<AppState>();
     let snapshot = state.snapshot();
     let previous = lock(&state.published).replace(snapshot);
-    let view = |s: &Snapshot| (s.mode, s.stage, s.phase);
+    let view = |s: &Snapshot| (s.mode, s.stage, s.phase, s.strict);
     let changed = previous.as_ref().map(view) != Some(view(&snapshot));
 
     if let Err(err) = app.emit(STATE_EVENT, snapshot) {
@@ -158,6 +241,32 @@ fn publish(app: &AppHandle) {
     if !changed {
         return;
     }
+    if previous.is_some_and(|previous| previous.phase == Phase::Finished) {
+        sound::stop_alarm();
+    }
+
+    if snapshot.strict {
+        ui::close_alert(app);
+        if snapshot.phase == Phase::Idle {
+            ui::close_lock(app);
+            ui::exit_mini(app);
+        } else if snapshot.stage == Stage::Rest {
+            ui::close_mini(app);
+            let finished = snapshot.phase == Phase::Finished;
+            if finished && state.settings().sound {
+                sound::start_alarm();
+            }
+            ui::show_lock(app, finished);
+        } else {
+            ui::close_lock(app);
+            if state.settings().mini_on_start && !ui::is_main_visible(app) {
+                ui::show_mini(app);
+            }
+        }
+        return;
+    }
+
+    ui::close_lock(app);
     // 一次计时开始时缩为悬浮窗，结束（回到空闲）时关闭悬浮窗
     let was_idle = previous.map_or(true, |previous| previous.phase == Phase::Idle);
     if was_idle && snapshot.phase != Phase::Idle {
@@ -166,9 +275,6 @@ fn publish(app: &AppHandle) {
         }
     } else if !was_idle && snapshot.phase == Phase::Idle {
         ui::exit_mini(app);
-    }
-    if previous.is_some_and(|previous| previous.phase == Phase::Finished) {
-        sound::stop_alarm();
     }
     let title = match snapshot.mode {
         Mode::Normal => "时间到",

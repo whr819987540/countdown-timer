@@ -11,7 +11,7 @@ export interface UpdateView {
 }
 
 /** `timerIdle`：安装会重启程序，只有未在计时时才允许安装 */
-export function updateView(status: UpdateStatus, timerIdle: boolean): UpdateView {
+export function updateView(status: UpdateStatus, timerIdle: boolean, strict = false): UpdateView {
   const check = { label: "检查更新", action: "check" } as const;
   switch (status.state) {
     case "idle":
@@ -24,6 +24,7 @@ export function updateView(status: UpdateStatus, timerIdle: boolean): UpdateView
       return { status: status.message, button: check };
     case "available": {
       const found = `发现新版本 ${status.version}`;
+      const blocked = strict ? "关闭强制模式后可更新" : "停止计时后可更新";
       return timerIdle
         ? {
             banner: { text: `${found}，点击更新`, actionable: true },
@@ -31,8 +32,8 @@ export function updateView(status: UpdateStatus, timerIdle: boolean): UpdateView
             button: { label: "立即更新", action: "install" },
           }
         : {
-            banner: { text: `${found}，停止计时后可更新`, actionable: false },
-            status: `${found}，停止计时后可更新`,
+            banner: { text: `${found}，${blocked}`, actionable: false },
+            status: `${found}，${blocked}`,
             button: { label: "立即更新", action: "none" },
           };
     }

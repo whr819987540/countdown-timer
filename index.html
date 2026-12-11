@@ -76,14 +76,30 @@
           d="M120,128V48a8,8,0,0,1,16,0v80a8,8,0,0,1-16,0Zm60.37-78.7a8,8,0,0,0-8.74,13.4C194.74,77.77,208,101.57,208,128a80,80,0,0,1-160,0c0-26.43,13.26-50.23,36.37-65.3a8,8,0,0,0-8.74-13.4C47.9,67.38,32,96.06,32,128a96,96,0,0,0,192,0C224,96.06,208.1,67.38,180.37,49.3Z"
         />
       </symbol>
+      <symbol id="i-lock" viewBox="0 0 256 256">
+        <path
+          fill="currentColor"
+          d="M208,80H176V56a48,48,0,0,0-96,0V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80ZM96,56a32,32,0,0,1,64,0V80H96ZM208,208H48V96H208V208Zm-68-56a12,12,0,1,1-12-12A12,12,0,0,1,140,152Z"
+        />
+      </symbol>
+      <symbol id="i-lock-open" viewBox="0 0 256 256">
+        <path
+          fill="currentColor"
+          d="M208,80H96V56a32,32,0,0,1,32-32c15.37,0,29.2,11,32.16,25.59a8,8,0,0,0,15.68-3.18C171.32,24.15,151.2,8,128,8A48.05,48.05,0,0,0,80,56V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80Zm0,128H48V96H208V208Zm-68-56a12,12,0,1,1-12-12A12,12,0,0,1,140,152Z"
+        />
+      </symbol>
     </svg>
 
     <div class="shell">
-      <main class="app" id="app" data-phase="idle">
+      <main class="app" id="app" data-phase="idle" data-strict="false">
         <header class="topbar">
           <h1 class="topbar-title">
             <svg class="icon brand-icon" aria-hidden="true"><use href="#i-timer" /></svg>
-            倒计时
+            <span>倒计时</span>
+            <span class="strict-badge" id="strict-badge" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-lock" /></svg>
+              强制护眼
+            </span>
           </h1>
           <div class="topbar-actions">
             <button
@@ -189,6 +205,7 @@
               <button type="button" class="chip" data-minutes="60" aria-pressed="false">60 分钟</button>
             </fieldset>
             <p class="eye-intro">每专注 20 分钟，看向 6 米（20 英尺）外的物体 20 秒。每段结束都会弹窗提醒，由你确认后开始休息、手动开始下一轮。</p>
+            <p class="strict-intro">已开启强制护眼：开机未锁屏时自动 <span class="nowrap">20-20-20</span>，到点全屏锁屏休息 20 秒。</p>
           </div>
           <p class="field-error" id="duration-error" role="alert"></p>
           <div class="actions">
@@ -197,8 +214,8 @@
               <span id="primary-label">开始</span>
             </button>
             <button type="button" class="btn btn-secondary" id="secondary" hidden>
-              <svg class="icon" aria-hidden="true"><use href="#i-stop" /></svg>
-              <span>停止</span>
+              <svg class="icon" aria-hidden="true"><use id="secondary-icon" href="#i-stop" /></svg>
+              <span id="secondary-label">停止</span>
             </button>
           </div>
         </div>
@@ -222,6 +239,13 @@
         </header>
 
         <div class="setting-list">
+          <label class="setting">
+            <span class="setting-text">
+              <span class="setting-name">强制护眼模式</span>
+              <span class="setting-desc">开机未锁屏自动 20-20-20，到点锁屏 20 秒</span>
+            </span>
+            <input type="checkbox" class="switch" id="opt-strict" />
+          </label>
           <label class="setting">
             <span class="setting-text">
               <span class="setting-name">提示音</span>

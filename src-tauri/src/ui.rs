@@ -10,11 +10,27 @@ use tauri::{
 
 use crate::fit::{bottom_right, contains, fit_window, keep_badge_center, Rect};
 use crate::service::AppState;
-use crate::timer::Phase;
+use crate::timer::{Phase, Stage};
 
 pub const MAIN: &str = "main";
 pub const ALERT: &str = "alert";
 pub const MINI: &str = "mini";
+/// 强制护眼全屏锁屏窗口前缀：多显示器时每个屏幕各建一个（`lock-0` 为主屏）
+pub const LOCK_PREFIX: &str = "lock-";
+
+pub fn is_lock(label: &str) -> bool {
+    label.starts_with(LOCK_PREFIX)
+}
+
+pub fn is_main_visible(app: &AppHandle) -> bool {
+    app.get_webview_window(MAIN)
+        .and_then(|window| window.is_visible().ok())
+        .unwrap_or(false)
+}
+
+pub fn has_lock(app: &AppHandle) -> bool {
+    app.webview_windows().keys().any(|label| is_lock(label))
+}
 
 /// 悬浮窗中圆形徽章的直径（逻辑像素）。窗口按这个尺寸创建，页面里徽章的直径等于窗口高度（见 mini.css）；
 /// Windows 不允许窗口窄于约 136 像素，宽度实际会被撑大，见 [`shape_mini`]
@@ -58,8 +74,12 @@ pub fn create_main(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .build()
 }
 
-/// 显示主窗口；悬浮窗打开时先关闭它（"展开"）。
+/// 显示主窗口；悬浮窗打开时先关闭它（"展开"）。强制锁屏期间保持锁屏在前。
 pub fn show_main(app: &AppHandle) {
+    if has_lock(app) {
+        focus_lock(app);
+        return;
+    }
     close_mini(app);
     RESTORE_MAIN.store(false, Ordering::SeqCst);
     reveal_main(app);
@@ -104,7 +124,10 @@ pub fn shrink_main_later(app: &AppHandle) -> bool {
 
 fn wants_mini(app: &AppHandle) -> bool {
     let state = app.state::<AppState>();
-    state.settings().mini_on_start && state.snapshot().phase != Phase::Idle
+    let snapshot = state.snapshot();
+    state.settings().mini_on_start
+        && snapshot.phase != Phase::Idle
+        && !(snapshot.strict && snapshot.stage == Stage::Rest)
 }
 
 /// 缩为悬浮窗：在屏幕角落打开置顶的小圆环，并隐藏主窗口。
@@ -227,7 +250,7 @@ pub fn exit_mini(app: &AppHandle) {
 }
 
 /// 关闭悬浮窗并记住它的位置；返回悬浮窗之前是否打开着。
-fn close_mini(app: &AppHandle) -> bool {
+pub fn close_mini(app: &AppHandle) -> bool {
     let Some(window) = app.get_webview_window(MINI) else {
         return false;
     };
@@ -327,6 +350,189 @@ pub fn close_alert(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(ALERT) {
         let _ = window.destroy();
     }
+}
+
+/// 在所有显示器上打开强制护眼全屏置顶遮罩。
+///
+/// 多显示器分别按各自的物理坐标和尺寸建窗，避免混合缩放比例下跨屏窗口被拉伸或留缝；
+/// 已打开时不再重建（防闪烁），仅在 `attention` 为真时把主屏遮罩重新带到前台并聚焦。
+pub fn show_lock(app: &AppHandle, attention: bool) {
+    if has_lock(app) {
+        if attention {
+            focus_lock(app);
+        }
+        return;
+    }
+    let theme = app
+        .get_webview_window(MAIN)
+        .and_then(|window| window.theme().ok());
+    let bg = background_for(theme);
+    let monitors = ordered_monitors(app);
+    if monitors.is_empty() {
+        let built = WebviewWindowBuilder::new(
+            app,
+            format!("{LOCK_PREFIX}0"),
+            WebviewUrl::App("lock.html".into()),
+        )
+        .title("20-20-20 护眼休息")
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .fullscreen(true)
+        .background_color(bg)
+        .additional_browser_args(&browser_args())
+        .build();
+        if let Ok(window) = built {
+            let _ = window.set_focus();
+        }
+        return;
+    }
+
+    for (index, monitor) in monitors.into_iter().enumerate() {
+        let label = format!("{LOCK_PREFIX}{index}");
+        let primary = index == 0;
+        let built = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("lock.html".into()))
+            .title("20-20-20 护眼休息")
+            .resizable(false)
+            .maximizable(false)
+            .minimizable(false)
+            .decorations(false)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .visible(false)
+            .background_color(bg)
+            .additional_browser_args(&browser_args())
+            .build();
+        let window = match built {
+            Ok(window) => window,
+            Err(err) => {
+                eprintln!("无法打开锁屏窗口 {label}：{err}");
+                continue;
+            }
+        };
+        let pos = *monitor.position();
+        let size = *monitor.size();
+        let _ = window.set_position(pos);
+        let _ = window.set_size(size);
+        let _ = window.show();
+        place_lock_window(&window, pos, size, primary);
+        if primary {
+            let _ = window.set_focus();
+        }
+    }
+}
+
+/// 关闭所有强制护眼锁屏窗口并释放其 WebView。
+pub fn close_lock(app: &AppHandle) {
+    let labels: Vec<String> = app
+        .webview_windows()
+        .keys()
+        .filter(|label| is_lock(label))
+        .cloned()
+        .collect();
+    for label in labels {
+        if let Some(window) = app.get_webview_window(&label) {
+            let _ = window.destroy();
+        }
+    }
+}
+
+fn focus_lock(app: &AppHandle) {
+    let mut labels: Vec<String> = app
+        .webview_windows()
+        .keys()
+        .filter(|label| is_lock(label))
+        .cloned()
+        .collect();
+    labels.sort();
+    if let Some(window) = labels
+        .first()
+        .and_then(|label| app.get_webview_window(label))
+    {
+        let _ = window.show();
+        let _ = window.set_always_on_top(true);
+        let _ = window.set_focus();
+    }
+}
+
+/// 把主显示器排在第一位，确保 `lock-0` 总是落在主屏上并获得焦点。
+fn ordered_monitors(app: &AppHandle) -> Vec<tauri::Monitor> {
+    let mut monitors = app.available_monitors().unwrap_or_default();
+    if monitors.is_empty() {
+        if let Ok(Some(primary)) = app.primary_monitor() {
+            monitors.push(primary);
+        }
+        return monitors;
+    }
+    if let Ok(Some(primary)) = app.primary_monitor() {
+        let key = (*primary.position(), *primary.size());
+        if let Some(idx) = monitors
+            .iter()
+            .position(|monitor| (*monitor.position(), *monitor.size()) == key)
+        {
+            monitors.swap(0, idx);
+        }
+    }
+    monitors
+}
+
+#[cfg(windows)]
+fn place_lock_window(
+    window: &WebviewWindow,
+    position: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    activate: bool,
+) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    };
+
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let width = i32::try_from(size.width).unwrap_or(i32::MAX);
+    let height = i32::try_from(size.height).unwrap_or(i32::MAX);
+    let mut flags = SWP_FRAMECHANGED;
+    if !activate {
+        flags |= SWP_NOACTIVATE;
+    }
+    // 跨不同缩放比例的显示器时第一次 SetWindowPos 会同步触发 WM_DPICHANGED 并改尺寸，
+    // 再设一次确保严丝合缝盖住整个显示器（含任务栏）
+    // SAFETY: hwnd 是 Tauri 返回的有效窗口句柄，所有位置与尺寸参数均为整数
+    unsafe {
+        SetWindowPos(
+            hwnd.0,
+            HWND_TOPMOST,
+            position.x,
+            position.y,
+            width,
+            height,
+            flags,
+        );
+        SetWindowPos(
+            hwnd.0,
+            HWND_TOPMOST,
+            position.x,
+            position.y,
+            width,
+            height,
+            flags,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn place_lock_window(
+    _window: &WebviewWindow,
+    _position: PhysicalPosition<i32>,
+    _size: PhysicalSize<u32>,
+    _activate: bool,
+) {
 }
 
 fn bring_to_front(window: &WebviewWindow, attention: bool) {

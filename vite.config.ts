@@ -21,6 +21,7 @@ export default defineConfig({
         main: resolve(import.meta.dirname, "index.html"),
         alert: resolve(import.meta.dirname, "alert.html"),
         mini: resolve(import.meta.dirname, "mini.html"),
+        lock: resolve(import.meta.dirname, "lock.html"),
       },
     },
   },

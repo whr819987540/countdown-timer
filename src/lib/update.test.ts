@@ -25,6 +25,13 @@ describe("updateView", () => {
       actionable: false,
     });
     assert.equal(busy.button.action, "none");
+
+    const strictBusy = updateView({ state: "available", version: "0.1.9" }, false, true);
+    assert.deepEqual(strictBusy.banner, {
+      text: "发现新版本 0.1.9，关闭强制模式后可更新",
+      actionable: false,
+    });
+    assert.equal(strictBusy.button.action, "none");
   });
 
   it("下载进度只出现在提示和按钮上，不进入读屏播报的状态文字", () => {

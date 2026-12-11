@@ -144,15 +144,21 @@ pub async fn check(app: &AppHandle, manual: bool) {
     }
 }
 
-fn timer_idle(app: &AppHandle) -> bool {
-    app.state::<AppState>().snapshot().phase == Phase::Idle
+fn busy_timer_message(app: &AppHandle) -> Option<&'static str> {
+    let snapshot = app.state::<AppState>().snapshot();
+    if snapshot.phase == Phase::Idle {
+        None
+    } else if snapshot.strict {
+        Some("强制护眼进行中，关闭强制模式后再更新")
+    } else {
+        Some("计时进行中，停止计时后再更新")
+    }
 }
 
 /// 下载并安装已发现的新版本。成功时（Windows）本进程会退出，不会返回。
 pub async fn install(app: &AppHandle) -> Result<(), String> {
-    const BUSY_TIMER: &str = "计时进行中，停止计时后再更新";
-    if !timer_idle(app) {
-        return Err(BUSY_TIMER.into());
+    if let Some(msg) = busy_timer_message(app) {
+        return Err(msg.into());
     }
     let state = app.state::<UpdateState>();
     let Some(_busy) = try_acquire(&state.busy) else {
@@ -210,9 +216,9 @@ pub async fn install(app: &AppHandle) -> Result<(), String> {
     }
 
     // 下载期间用户可能开始了计时，此时放弃安装，避免打断计时
-    if !timer_idle(app) {
+    if let Some(msg) = busy_timer_message(app) {
         restore(app);
-        return Err(BUSY_TIMER.into());
+        return Err(msg.into());
     }
     set_status(
         app,

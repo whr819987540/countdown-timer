@@ -19,7 +19,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Session } from "./webdriver.ts";
 
-type WindowName = "main" | "mini" | "alert";
+type WindowName = "main" | "mini" | "alert" | "lock";
 
 const debuggerAddress = process.argv[2];
 if (!debuggerAddress) {
@@ -57,7 +57,14 @@ async function windows(): Promise<Map<WindowName, string>> {
   for (const handle of await session.handles()) {
     await session.switchTo(handle);
     const path = await session.execute<string>("return location.pathname");
-    found.set(path.includes("mini") ? "mini" : path.includes("alert") ? "alert" : "main", handle);
+    const name: WindowName = path.includes("mini")
+      ? "mini"
+      : path.includes("alert")
+        ? "alert"
+        : path.includes("lock")
+          ? "lock"
+          : "main";
+    found.set(name, handle);
   }
   return found;
 }
@@ -252,11 +259,32 @@ try {
     await inWindow("main", () => press('input[name="mode"][value="normal"]'));
   });
 
-  await step("设置页「退出程序」能退出", async () => {
+  await step("设置页开启强制护眼模式并退出", async () => {
     await inWindow("main", async () => {
       await press("#open-settings");
       await sleep(400);
       await shot("08-settings");
+      await press("#opt-strict");
+      await waitFor("强制模式与开机自启均已勾选", () =>
+        session.execute<boolean>(
+          `return document.getElementById("opt-strict").checked && document.getElementById("opt-autostart").checked`,
+        ),
+      );
+      await press("#close-settings");
+      await sleep(400);
+      await waitFor("主窗口显示强制专注状态", async () => (await text("#status")) === "强制专注中");
+      const badgeVisible = await session.execute<boolean>(
+        `return !document.getElementById("strict-badge").hidden`,
+      );
+      const primaryHidden = await session.execute<boolean>(
+        `return document.getElementById("primary").hidden`,
+      );
+      if (!badgeVisible || !primaryHidden || (await text("#secondary-label")) !== "关闭强制模式") {
+        throw new Error("强制模式主窗口状态显示异常");
+      }
+      await shot("09-main-strict");
+      await press("#open-settings");
+      await sleep(400);
       await press("#quit");
     });
     await waitFor(

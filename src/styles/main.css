@@ -40,6 +40,24 @@
   color: var(--color-primary);
 }
 
+.strict-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-rest-soft);
+  color: var(--color-rest);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.strict-badge .icon {
+  width: 13px;
+  height: 13px;
+}
+
 /* 模式切换：分段控件（原生单选框，方向键切换） */
 .mode-switch {
   display: grid;
@@ -262,7 +280,8 @@
 }
 
 .presets,
-.eye-intro {
+.eye-intro,
+.strict-intro {
   transition:
     opacity var(--duration-base) var(--ease-out),
     visibility var(--duration-base);
@@ -274,7 +293,8 @@
   gap: var(--space-sm);
 }
 
-.eye-intro {
+.eye-intro,
+.strict-intro {
   align-self: center;
   padding: var(--space-sm) var(--space-md);
   border: 1px solid var(--color-border);
@@ -284,6 +304,17 @@
   color: var(--color-fg-muted);
   text-align: center;
   text-wrap: balance;
+}
+
+.strict-intro {
+  border-color: var(--color-rest);
+  background: var(--color-rest-soft);
+  color: var(--color-rest);
+  font-weight: 500;
+}
+
+.nowrap {
+  white-space: nowrap;
 }
 
 .chip {
@@ -384,7 +415,10 @@
 /* 各阶段的视觉差异（颜色之外都配有文字状态） */
 .app:not([data-phase="idle"]) .presets,
 .app[data-mode="eyeCare"] .presets,
-.app:not([data-mode="eyeCare"][data-phase="idle"]) .eye-intro {
+.app[data-strict="true"] .presets,
+.app[data-strict="true"] .eye-intro,
+.app:not([data-mode="eyeCare"][data-phase="idle"]) .eye-intro,
+.app:not([data-strict="true"]) .strict-intro {
   visibility: hidden;
   opacity: 0;
 }
@@ -461,8 +495,8 @@
 .setting-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-sm);
-  margin-top: var(--space-sm);
+  gap: 6px;
+  margin-top: var(--space-xs);
 }
 
 .setting {
@@ -470,7 +504,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-md);
-  padding: calc(var(--space-sm) + var(--space-xs)) var(--space-md);
+  padding: 8px 14px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
@@ -546,6 +580,10 @@
 .switch:checked::before {
   background: var(--color-on-primary);
   transform: translateX(18px);
+}
+
+.settings .field-error:empty {
+  min-height: var(--space-xs);
 }
 
 .settings-footer {

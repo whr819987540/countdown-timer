@@ -2,7 +2,7 @@ import type { Phase, Settings, Snapshot } from "./api.ts";
 import { describeDuration, formatClock, formatEndTime } from "./time.ts";
 
 /** 快照中决定界面形态的部分 */
-export type View = Pick<Snapshot, "mode" | "stage" | "phase">;
+export type View = Pick<Snapshot, "mode" | "stage" | "phase" | "strict">;
 
 export interface Action {
   label: string;
@@ -10,11 +10,18 @@ export interface Action {
   icon: string;
 }
 
-/** 20-20-20 法则的说明，主窗口与提醒弹窗共用 */
+/** 20-20-20 法则的说明，主窗口、提醒弹窗与全屏锁屏共用 */
 export const EYE_CARE_TIP = "看向 6 米（20 英尺）外的物体";
 
 /** 表盘顶部的状态文字 */
-export function statusText({ mode, stage, phase }: View): string {
+export function statusText({ mode, stage, phase, strict }: View): string {
+  if (strict) {
+    if (phase === "idle") return "等待解锁";
+    if (stage === "rest") {
+      return phase === "finished" ? "休息结束" : "锁屏休息中";
+    }
+    return "强制专注中";
+  }
   const table: Record<Phase, string> =
     mode === "normal"
       ? { idle: "设置时长", running: "倒计时中", paused: "已暂停", finished: "时间到" }
@@ -25,7 +32,7 @@ export function statusText({ mode, stage, phase }: View): string {
 }
 
 /** 主按钮（与托盘菜单的主操作一致） */
-export function primaryAction({ mode, stage, phase }: View): Action {
+export function primaryAction({ mode, stage, phase, strict }: View): Action {
   switch (phase) {
     case "idle":
       return { label: "开始", icon: "#i-play" };
@@ -34,6 +41,7 @@ export function primaryAction({ mode, stage, phase }: View): Action {
     case "paused":
       return { label: "继续", icon: "#i-play" };
     case "finished":
+      if (strict) return { label: "开始下一轮", icon: "#i-play" };
       if (mode === "normal") return { label: "重置", icon: "#i-restart" };
       return stage === "work"
         ? { label: "开始休息", icon: "#i-eye" }
@@ -43,8 +51,13 @@ export function primaryAction({ mode, stage, phase }: View): Action {
 
 /** 表盘中剩余时间下方的说明：轮次、预计结束时刻等 */
 export function metaText(snapshot: Snapshot, remainingMs: number, now: Date): string {
-  const { mode, stage, phase, durationMs, rounds } = snapshot;
+  const { mode, stage, phase, strict, durationMs, rounds } = snapshot;
   if (phase === "finished") return `已完成 ${rounds} 轮`;
+  if (strict) {
+    if (phase === "idle") return "解锁桌面后自动开始 20 分钟专注";
+    if (stage === "rest") return EYE_CARE_TIP;
+    return `第 ${rounds + 1} 轮 · ${formatEndTime(now, remainingMs)} 锁屏休息`;
+  }
   if (mode === "normal") {
     if (phase === "running") return `第 ${rounds + 1} 轮 · ${formatEndTime(now, remainingMs)} 结束`;
     if (phase === "paused") return `第 ${rounds + 1} 轮 · 共 ${formatClock(durationMs)}`;
@@ -72,14 +85,14 @@ export interface AlertView {
 }
 
 export function alertView(snapshot: Snapshot): AlertView {
-  const { mode, stage, phase, durationMs, rounds } = snapshot;
+  const { mode, stage, phase, strict, durationMs, rounds } = snapshot;
   if (mode === "normal") {
     return {
       kind: "alarm",
       title: "时间到！",
       desc: `${formatClock(durationMs)} 的倒计时已结束，已完成 ${rounds} 轮`,
       descLabel: `${describeDuration(durationMs)}的倒计时已结束，已完成 ${rounds} 轮`,
-      primary: primaryAction({ mode, stage, phase: "finished" }),
+      primary: primaryAction({ mode, stage, phase: "finished", strict }),
       countdown: false,
       hint: "重置后将以相同时长重新开始倒计时 · Esc 停止",
     };
@@ -91,7 +104,7 @@ export function alertView(snapshot: Snapshot): AlertView {
       title: "休息结束",
       desc,
       descLabel: desc,
-      primary: primaryAction({ mode, stage, phase }),
+      primary: primaryAction({ mode, stage, phase, strict }),
       countdown: false,
       hint: "Enter 开始下一轮 · Esc 停止",
     };
@@ -116,9 +129,42 @@ export function alertView(snapshot: Snapshot): AlertView {
     title: "该休息眼睛了",
     desc,
     descLabel: desc,
-    primary: primaryAction({ mode, stage, phase: "finished" }),
+    primary: primaryAction({ mode, stage, phase: "finished", strict }),
     countdown: false,
     hint: "Enter 开始 20 秒休息 · Esc 停止",
+  };
+}
+
+/** 强制护眼全屏锁屏的内容 */
+export interface LockView {
+  /** rest：20 秒远眺倒计时中；done：20 秒结束，等待确认下一轮 */
+  kind: "rest" | "done";
+  title: string;
+  desc: string;
+  roundText: string;
+  /** 是否显示 20 秒倒计时与长按紧急解锁 */
+  countdown: boolean;
+  hint: string;
+}
+
+export function lockView(snapshot: Snapshot): LockView {
+  if (snapshot.stage === "rest" && snapshot.phase === "finished") {
+    return {
+      kind: "done",
+      title: "休息结束，是否开始下一轮？",
+      desc: "点击「开始下一轮」将解锁屏幕，并继续 20 分钟专注",
+      roundText: `已完成 ${snapshot.rounds} 轮专注`,
+      countdown: false,
+      hint: "按 Enter 开始下一轮并解锁屏幕",
+    };
+  }
+  return {
+    kind: "rest",
+    title: "让眼睛休息一下",
+    desc: `${EYE_CARE_TIP}，放松眼睛`,
+    roundText: `已完成第 ${snapshot.rounds} 轮专注`,
+    countdown: true,
+    hint: "紧急解锁后将重新开始一轮 20 分钟专注",
   };
 }
 

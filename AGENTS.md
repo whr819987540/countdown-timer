@@ -20,37 +20,41 @@
 index.html                主窗口（含内联 SVG 图标 sprite）
 alert.html                提醒弹窗：时间到 / 护眼模式的休息提醒（无边框、置顶，由后端按需创建 / 销毁）
 mini.html                 计时悬浮窗：48×48 透明窗口里的圆形进度环（置顶、不占任务栏，由后端按需创建 / 销毁）
+lock.html                 强制护眼全屏锁屏：覆盖所有显示器的无边框置顶遮罩（按需创建 / 销毁）
 src/
   main.ts                 主窗口逻辑：渲染状态、时长编辑、设置面板
   alert.ts                提醒弹窗逻辑
   mini.ts                 悬浮窗逻辑
+  lock.ts                 强制护眼锁屏逻辑（20 秒倒计时、长按 2 秒紧急解锁、确认开始下一轮）
   lib/api.ts              所有 Tauri 命令与事件的类型化封装（前端只通过它和后端通信）
   lib/time.ts             纯函数工具（格式化、解析、步进），配套 time.test.ts
-  lib/view.ts             由快照推导界面文案（状态、按钮、弹窗内容），配套 view.test.ts
+  lib/view.ts             由快照推导界面文案（状态、按钮、弹窗内容、锁屏内容），配套 view.test.ts
   lib/update.ts           由更新状态推导界面内容（底部提示、设置面板），配套 update.test.ts
   lib/fit.ts              窗口可用空间不足时整体等比缩放页面，配套 fit.test.ts
   styles/base.css         设计令牌（颜色 / 间距 / 字体 / 动效）与通用组件
   styles/main.css         主窗口样式
   styles/alert.css        提醒弹窗样式
   styles/mini.css         悬浮窗样式
+  styles/lock.css         强制护眼全屏锁屏样式
 src-tauri/
   tauri.conf.json         窗口、CSP、打包（NSIS）配置
-  capabilities/           前端权限（最小化：core:default + 拖动窗口；新窗口要加进 windows 列表）
+  capabilities/           前端权限（最小化：core:default + 拖动窗口；新窗口要加进 windows 列表，含 `lock-*`）
   icons/                  由 assets/app-icon.svg 生成，不要手改
   src/main.rs             组装插件、托盘、窗口事件、命令
-  src/timer.rs            倒计时状态机（纯逻辑 + 单元测试）
+  src/timer.rs            倒计时状态机（纯逻辑 + 单元测试，含强制护眼流转）
   src/service.rs          AppState、后台计时线程、状态同步（publish）
+  src/session.rs          Windows 会话锁屏 / 解锁与休眠监控（WTS + 电源广播）
   src/settings.rs         settings.json 读写（+ 单元测试）
   src/commands.rs         暴露给前端的命令
   src/tray.rs             托盘图标与菜单
-  src/ui.rs               主窗口 / 提醒弹窗管理
+  src/ui.rs               主窗口 / 悬浮窗 / 提醒弹窗 / 全屏锁屏管理
   src/fit.rs              窗口适配屏幕工作区的纯计算（+ 单元测试）
   src/sound.rs            Windows 闹钟提示音（PlaySoundW）
   src/updater.rs          自动更新：定时检查、下载、校验签名、安装（tauri-plugin-updater）
   src/download.rs         分段并行下载（Range 请求、断点续传，+ 单元测试），供更新下载安装包
 assets/app-icon.svg       应用图标源文件
 design-system/            ui-ux-pro-max 生成的设计系统（MASTER.md 为视觉规范）
-e2e/                      Windows 端到端冒烟测试（smoke.ts + 最小 WebDriver 客户端 webdriver.ts，CI 中运行）
+e2e/                      Windows 端到端冒烟测试（smoke.ts、strict.ts 与最小 WebDriver 客户端 webdriver.ts，CI 中运行）
 docs/FEATURES.md          功能说明
 .github/workflows/ci.yml  检查、打包、rolling release
 ```
@@ -119,6 +123,18 @@ CC_x86_64_pc_windows_msvc=clang cargo clippy --all-targets --target x86_64-pc-wi
   底盘外缘离裁剪边缘留 1 个 SVG 单位，避免锯齿状的区域边缘切断描边。悬浮窗刻意不显示数字（用户反馈跳动的秒数分散注意力），
   剩余时间只在悬停提示中按分钟显示；单击 / 拖动由 `mini.ts` 自行区分（移动超过 3px 才调用 `startDragging`）。
   窗口透明且无阴影，页面的 `color-scheme` 设为 `normal`，否则深色模式下画布会被涂成不透明的深色。
+- **强制护眼模式**（`settings.strict_eye_care` + `session.rs` + `ui::show_lock` / `close_lock`）：
+  - 开启时自动启用开机自启动并锁定为 20-20-20 模式，禁止手动暂停 / 停止 / 切换模式（需关闭强制模式才能恢复）；
+  - `session.rs` 在独立线程 `session-monitor` 上创建不可见顶层窗口（不用 `HWND_MESSAGE`，以同时接收 `WM_POWERBROADCAST`）
+    监听 `WM_WTSSESSION_CHANGE`（`WTS_SESSION_LOCK` / `UNLOCK` / 控制台与远程断开连接）和电源休眠 / 唤醒，
+    并用 `WTSQuerySessionInformationW(WTSSessionInfoEx)` 查询启动时是否已锁屏；
+  - 开机且未锁屏（或系统锁屏 / 休眠解锁回来）时自动从头开始 20 分钟专注；系统锁屏 / 休眠时停止本轮并关闭锁屏；
+  - 20 分钟专注结束时 `Timer::tick` 直接切入 20 秒休息，`publish` 关闭悬浮窗并在**每个显示器**上各建一个
+    无边框置顶窗口 `lock-<idx>`（`lock-0` 为主屏，两次 `SetWindowPos(HWND_TOPMOST)` 防止跨 DPI 缩放错位并覆盖任务栏），
+    `CloseRequested` 阻止 `Alt+F4` 关闭；
+  - 休息期间提供长按 2 秒的「紧急解锁」（`emergency_unlock` 命令，解锁并重启新一轮 20 分钟专注）；
+    20 秒结束后锁屏保持打开并提示「是否开始下一轮」（`advance` 解锁进入下一轮，或 `update_settings({ strictEyeCare: false })` 解锁并关闭强制模式）；
+  - 环境变量 `COUNTDOWN_TEST_EYE_CARE=work,rest`（秒）仅供端到端测试 `e2e/strict.ts` 缩短 20-20-20 时长。
 - **创建 / 销毁窗口的命令必须是 `async`**：同步命令在主线程执行，Windows 上在其中创建窗口会死锁；
   命令内再用 `run_on_main_thread` 派发窗口操作。
 - **主窗口启动时隐藏**（`visible: false`），在 `setup` 中设置与主题一致的背景色后再显示，避免闪白；
@@ -192,10 +208,10 @@ CC_x86_64_pc_windows_msvc=clang cargo clippy --all-targets --target x86_64-pc-wi
     时生成更新签名并写出 `latest.json`（没有时跳过，只打普通安装包），上传安装包产物
   - `release`（仅 `main`，依赖前三个 job 全部通过）：删除旧的 `rolling` 发布与标签，用新安装包重新创建并标记为 Latest；
     GitHub 接口偶发 5xx 时最多重试 5 次
-  - `e2e`（windows，依赖 `build`）：静默安装刚打出的安装包，用 `tauri-driver` + 与 WebView2 版本匹配的 `msedgedriver`
-    运行 `e2e/smoke.ts`，像用户一样走一遍主流程（开始 → 悬浮窗 → 时间到弹窗 → 停止 → 展开 / 缩回（按钮、最小化、关闭）
-    → 20-20-20 → 退出），每步有超时，程序卡死即失败；最小化 / 关闭主窗口通过环境变量 `APP_PID` 找到窗口、
-    用 PowerShell 发送原生窗口消息；各状态截图上传为产物 `e2e-screenshots`。`release` 依赖它通过
+  - `e2e`（windows，依赖 `build`）：静默安装刚打出的安装包，用 `msedgedriver` 依次运行 `e2e/smoke.ts`
+    （主流程：开始 → 悬浮窗 → 时间到弹窗 → 停止 → 展开 / 缩回 → 20-20-20 → 开启强制模式 → 退出）与 `e2e/strict.ts`
+    （以 `--hidden` 和 `COUNTDOWN_TEST_EYE_CARE` 启动：自动进入强制护眼 → 全屏锁屏 → 防关闭 → 短按不解锁 / 长按 2 秒紧急解锁
+    → 休息结束确认开始下一轮 → 关闭强制模式 → 退出），每步有超时，各状态截图上传为产物 `e2e-screenshots`。`release` 依赖它通过
 - 发布产物：`CountdownTimer_<版本>_x64-setup.exe`、固定名称的 `CountdownTimer-setup.exe`
   （README 中的永久下载链接依赖后者，改名时同步修改）与 `latest.json`（自动更新清单，
   `url` 指向带版本号的安装包，客户端从 `releases/download/rolling/latest.json` 读取）。

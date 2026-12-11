@@ -14,6 +14,8 @@ export interface Snapshot {
   mode: Mode;
   stage: Stage;
   phase: Phase;
+  /** 是否处于强制护眼模式 */
+  strict: boolean;
   /** 当前段的总时长 */
   durationMs: number;
   remainingMs: number;
@@ -27,11 +29,15 @@ export interface Settings {
   closeToTray: boolean;
   autoUpdate: boolean;
   miniOnStart: boolean;
+  strictEyeCare: boolean;
   autostart: boolean;
 }
 
 export type SettingsPatch = Partial<
-  Pick<Settings, "sound" | "closeToTray" | "autoUpdate" | "miniOnStart" | "autostart">
+  Pick<
+    Settings,
+    "sound" | "closeToTray" | "autoUpdate" | "miniOnStart" | "strictEyeCare" | "autostart"
+  >
 >;
 
 /** 对应后端 `updater::UpdateStatus` */
@@ -61,6 +67,8 @@ export const api = {
   /** 本段结束后进入下一段：重置 / 开始休息 / 开始下一轮 */
   advance: () => invoke<void>("advance"),
   stop: () => invoke<void>("stop"),
+  /** 强制护眼锁屏期间的紧急解锁：解锁屏幕并重新开始一轮 20 分钟专注 */
+  emergencyUnlock: () => invoke<void>("emergency_unlock"),
   getSettings: () => invoke<Settings>("get_settings"),
   updateSettings: (patch: SettingsPatch) => invoke<Settings>("update_settings", { patch }),
   quit: () => invoke<void>("quit_app"),

@@ -57,6 +57,8 @@ pub struct Snapshot {
     pub mode: Mode,
     pub stage: Stage,
     pub phase: Phase,
+    /// 当前是否处于强制护眼模式
+    pub strict: bool,
     /// 当前段的总时长
     pub duration_ms: u64,
     pub remaining_ms: u64,
@@ -68,6 +70,7 @@ pub struct Snapshot {
 pub enum TimerError {
     InvalidDuration,
     InvalidTransition { from: Phase, action: &'static str },
+    StrictModeActive,
 }
 
 impl fmt::Display for TimerError {
@@ -77,6 +80,7 @@ impl fmt::Display for TimerError {
             Self::InvalidTransition { from, action } => {
                 write!(f, "当前状态 {from:?} 下不能执行 {action}")
             }
+            Self::StrictModeActive => write!(f, "强制护眼模式已开启，请先在设置中关闭"),
         }
     }
 }
@@ -88,8 +92,12 @@ pub struct Timer {
     mode: Mode,
     stage: Stage,
     phase: Phase,
+    strict: bool,
     /// 普通模式的时长（护眼模式下保持不变，切回普通模式时继续使用）
     duration: Duration,
+    /// 护眼模式专注 / 休息时长（默认 20 分钟 / 20 秒，测试可覆盖）
+    eye_care_work: Duration,
+    eye_care_rest: Duration,
     /// 非运行状态下的剩余时长
     remaining: Duration,
     /// 运行状态下本段的结束时刻
@@ -99,12 +107,26 @@ pub struct Timer {
 
 impl Timer {
     pub fn new(duration: Duration, mode: Mode) -> Self {
+        Self::with_eye_care(duration, mode, EYE_CARE_WORK, EYE_CARE_REST)
+    }
+
+    pub fn with_eye_care(
+        duration: Duration,
+        mode: Mode,
+        eye_care_work: Duration,
+        eye_care_rest: Duration,
+    ) -> Self {
         let duration = validate_duration(duration).unwrap_or(Duration::from_secs(25 * 60));
+        let eye_care_work = validate_duration(eye_care_work).unwrap_or(EYE_CARE_WORK);
+        let eye_care_rest = validate_duration(eye_care_rest).unwrap_or(EYE_CARE_REST);
         let mut timer = Self {
             mode,
             stage: Stage::Work,
             phase: Phase::Idle,
+            strict: false,
             duration,
+            eye_care_work,
+            eye_care_rest,
             remaining: duration,
             deadline: None,
             rounds: 0,
@@ -113,12 +135,87 @@ impl Timer {
         timer
     }
 
+    pub fn with_strict(mut self, strict: bool) -> Self {
+        if strict {
+            self.strict = true;
+            self.mode = Mode::EyeCare;
+            self.stage = Stage::Work;
+            self.remaining = self.segment();
+        }
+        self
+    }
+
     pub fn phase(&self) -> Phase {
         self.phase
     }
 
-    /// 切换计时模式。仅在空闲时可用。
+    pub fn is_strict(&self) -> bool {
+        self.strict
+    }
+
+    /// 开启或关闭强制护眼模式。
+    ///
+    /// - 开启时：切到 20-20-20 护眼模式；桌面未锁屏（`unlocked` 为真）时立即开始 20 分钟专注，
+    ///   否则保持空闲等待解锁；
+    /// - 关闭时：停止当前计时并回到空闲。
+    pub fn set_strict(&mut self, strict: bool, unlocked: bool, now: Instant) {
+        self.strict = strict;
+        if strict {
+            self.mode = Mode::EyeCare;
+            self.stage = Stage::Work;
+            self.rounds = 0;
+            if unlocked {
+                self.run_for(self.segment(), now);
+            } else {
+                self.phase = Phase::Idle;
+                self.remaining = self.segment();
+                self.deadline = None;
+            }
+        } else {
+            self.stop();
+        }
+    }
+
+    /// 系统锁屏 / 进入休眠：强制模式下停止本轮（锁屏期间眼睛已在休息），等待下次解锁重计；
+    /// 返回状态是否变化。
+    pub fn on_session_locked(&mut self) -> bool {
+        if !self.strict {
+            return false;
+        }
+        if self.phase == Phase::Idle && self.rounds == 0 {
+            return false;
+        }
+        self.stop();
+        true
+    }
+
+    /// 系统解锁 / 唤醒且未锁屏：强制模式下空闲时自动从头开始 20 分钟专注；返回状态是否变化。
+    pub fn on_session_unlocked(&mut self, now: Instant) -> bool {
+        if !self.strict || self.phase != Phase::Idle {
+            return false;
+        }
+        self.mode = Mode::EyeCare;
+        self.stage = Stage::Work;
+        self.rounds = 0;
+        self.run_for(self.segment(), now);
+        true
+    }
+
+    /// 强制模式锁屏休息期间的紧急解锁：立即解除休息，保留已完成轮数，重新开始一轮 20 分钟专注。
+    pub fn emergency_unlock(&mut self, now: Instant) -> Result<(), TimerError> {
+        if !self.strict || self.stage != Stage::Rest {
+            return Err(self.invalid("emergency_unlock"));
+        }
+        self.stage = Stage::Work;
+        self.run_for(self.segment(), now);
+        Ok(())
+    }
+
+    /// 切换计时模式。仅在非强制模式的空闲时可用。
     pub fn set_mode(&mut self, mode: Mode) -> Result<(), TimerError> {
+        if self.strict {
+            return Err(TimerError::StrictModeActive);
+        }
         if self.phase != Phase::Idle {
             return Err(self.invalid("set_mode"));
         }
@@ -146,6 +243,9 @@ impl Timer {
     }
 
     pub fn pause(&mut self, now: Instant) -> Result<(), TimerError> {
+        if self.strict {
+            return Err(TimerError::StrictModeActive);
+        }
         if self.phase != Phase::Running {
             return Err(self.invalid("pause"));
         }
@@ -156,6 +256,9 @@ impl Timer {
     }
 
     pub fn resume(&mut self, now: Instant) -> Result<(), TimerError> {
+        if self.strict {
+            return Err(TimerError::StrictModeActive);
+        }
         if self.phase != Phase::Paused {
             return Err(self.invalid("resume"));
         }
@@ -178,6 +281,15 @@ impl Timer {
         Ok(())
     }
 
+    /// 用户主动停止：强制模式下不允许直接停止（需关闭强制模式）。
+    pub fn try_stop(&mut self) -> Result<(), TimerError> {
+        if self.strict {
+            return Err(TimerError::StrictModeActive);
+        }
+        self.stop();
+        Ok(())
+    }
+
     /// 停止并回到空闲状态，轮数清零。
     pub fn stop(&mut self) {
         self.phase = Phase::Idle;
@@ -187,15 +299,23 @@ impl Timer {
         self.rounds = 0;
     }
 
-    /// 推进时间。若本段在 `now` 时已到期，切换为 [`Phase::Finished`] 并返回 `true`。
+    /// 推进时间。若本段在 `now` 时已到期，推进到下一状态并返回 `true`。
+    ///
+    /// 强制护眼模式的专注段到期时会**直接**进入 20 秒休息倒计时（立即锁屏），
+    /// 休息段到期后停在 [`Phase::Finished`] 等待用户确认开始下一轮。
     pub fn tick(&mut self, now: Instant) -> bool {
         match self.deadline {
             Some(deadline) if self.phase == Phase::Running && now >= deadline => {
-                self.phase = Phase::Finished;
-                self.remaining = Duration::ZERO;
-                self.deadline = None;
                 if self.stage == Stage::Work {
                     self.rounds = self.rounds.saturating_add(1);
+                }
+                if self.strict && self.stage == Stage::Work {
+                    self.stage = Stage::Rest;
+                    self.run_for(self.segment(), now);
+                } else {
+                    self.phase = Phase::Finished;
+                    self.remaining = Duration::ZERO;
+                    self.deadline = None;
                 }
                 true
             }
@@ -215,6 +335,7 @@ impl Timer {
             mode: self.mode,
             stage: self.stage,
             phase: self.phase,
+            strict: self.strict,
             duration_ms: duration_ms(self.segment()),
             remaining_ms: duration_ms(self.remaining(now)),
             rounds: self.rounds,
@@ -241,8 +362,8 @@ impl Timer {
     fn segment(&self) -> Duration {
         match (self.mode, self.stage) {
             (Mode::Normal, _) => self.duration,
-            (Mode::EyeCare, Stage::Work) => EYE_CARE_WORK,
-            (Mode::EyeCare, Stage::Rest) => EYE_CARE_REST,
+            (Mode::EyeCare, Stage::Work) => self.eye_care_work,
+            (Mode::EyeCare, Stage::Rest) => self.eye_care_rest,
         }
     }
 
@@ -498,5 +619,120 @@ mod tests {
         assert_eq!(format_clock(25 * 60_000), "25:00");
         assert_eq!(format_clock(3_600_000), "1:00:00");
         assert_eq!(format_clock(MAX_DURATION.as_millis() as u64), "99:59:59");
+    }
+
+    #[test]
+    fn strict_mode_auto_enters_rest_then_waits_for_next_round() {
+        let t0 = Instant::now();
+        let mut timer = Timer::new(SEC * 60, Mode::Normal);
+        timer.set_strict(true, true, t0);
+        let snap = timer.snapshot(t0);
+        assert_eq!(
+            (snap.mode, snap.stage, snap.phase, snap.strict),
+            (Mode::EyeCare, Stage::Work, Phase::Running, true)
+        );
+        assert_eq!(snap.duration_ms, 20 * 60 * 1000);
+
+        // 20 分钟专注结束：直接进入 20 秒锁屏休息倒计时，不经过 Work/Finished
+        let t1 = t0 + EYE_CARE_WORK;
+        assert!(timer.tick(t1));
+        let snap = timer.snapshot(t1);
+        assert_eq!(
+            (snap.stage, snap.phase, snap.rounds, snap.duration_ms),
+            (Stage::Rest, Phase::Running, 1, 20_000)
+        );
+
+        // 20 秒休息结束：停在 Rest/Finished，保留锁屏等待用户确认下一轮
+        let t2 = t1 + EYE_CARE_REST;
+        assert!(timer.tick(t2));
+        let snap = timer.snapshot(t2);
+        assert_eq!(
+            (snap.stage, snap.phase, snap.rounds),
+            (Stage::Rest, Phase::Finished, 1)
+        );
+
+        // 确认开始下一轮：进入新一轮 20 分钟专注并保留轮数
+        let t3 = t2 + SEC * 5;
+        timer.advance(t3).unwrap();
+        let snap = timer.snapshot(t3);
+        assert_eq!(
+            (snap.stage, snap.phase, snap.rounds, snap.remaining_ms),
+            (Stage::Work, Phase::Running, 1, 20 * 60 * 1000)
+        );
+    }
+
+    #[test]
+    fn strict_mode_emergency_unlock_restarts_work_and_keeps_rounds() {
+        let t0 = Instant::now();
+        let mut timer = Timer::new(SEC * 60, Mode::Normal);
+        timer.set_strict(true, true, t0);
+        // 专注期间不能紧急解锁
+        assert!(timer.emergency_unlock(t0).is_err());
+
+        let t1 = t0 + EYE_CARE_WORK;
+        assert!(timer.tick(t1));
+        assert_eq!(timer.snapshot(t1).stage, Stage::Rest);
+
+        // 休息 5 秒后紧急解锁：立即开始新一轮 20 分钟专注，保留已完成轮数
+        let t2 = t1 + SEC * 5;
+        timer.emergency_unlock(t2).unwrap();
+        let snap = timer.snapshot(t2);
+        assert_eq!(
+            (snap.stage, snap.phase, snap.rounds, snap.remaining_ms),
+            (Stage::Work, Phase::Running, 1, 20 * 60 * 1000)
+        );
+    }
+
+    #[test]
+    fn strict_mode_session_lock_resets_and_unlock_restarts() {
+        let t0 = Instant::now();
+        let mut timer = Timer::new(SEC * 60, Mode::Normal).with_strict(true);
+        assert_eq!(timer.phase(), Phase::Idle);
+
+        // 解锁桌面：自动开始 20 分钟专注
+        assert!(timer.on_session_unlocked(t0));
+        assert_eq!(timer.snapshot(t0).phase, Phase::Running);
+        // 已运行时重复收到解锁事件不重置计时
+        assert!(!timer.on_session_unlocked(t0 + SEC * 30));
+        assert_eq!(timer.remaining(t0 + SEC * 30), EYE_CARE_WORK - SEC * 30);
+
+        // 系统锁屏（Win+L）：停止并清零
+        assert!(timer.on_session_locked());
+        let snap = timer.snapshot(t0 + SEC * 40);
+        assert_eq!(
+            (snap.phase, snap.strict, snap.rounds),
+            (Phase::Idle, true, 0)
+        );
+
+        // 再次解锁：从头开始新一轮 20 分钟专注
+        let t1 = t0 + SEC * 120;
+        assert!(timer.on_session_unlocked(t1));
+        assert_eq!(timer.remaining(t1), EYE_CARE_WORK);
+
+        // 非强制模式不受系统锁屏影响
+        timer.set_strict(false, true, t1);
+        timer.start(None, t1).unwrap();
+        assert!(!timer.on_session_locked());
+        assert_eq!(timer.phase(), Phase::Running);
+    }
+
+    #[test]
+    fn strict_mode_blocks_manual_pause_stop_and_mode_switch() {
+        let t0 = Instant::now();
+        let mut timer = Timer::new(SEC * 90, Mode::Normal);
+        timer.set_strict(true, true, t0);
+        assert_eq!(timer.pause(t0), Err(TimerError::StrictModeActive));
+        assert_eq!(timer.try_stop(), Err(TimerError::StrictModeActive));
+        assert_eq!(
+            timer.set_mode(Mode::Normal),
+            Err(TimerError::StrictModeActive)
+        );
+
+        // 关闭强制模式后恢复空闲，且普通模式时长保留
+        timer.set_strict(false, true, t0);
+        assert!(!timer.is_strict());
+        assert_eq!(timer.phase(), Phase::Idle);
+        timer.set_mode(Mode::Normal).unwrap();
+        assert_eq!(timer.snapshot(t0).duration_ms, 90_000);
     }
 }

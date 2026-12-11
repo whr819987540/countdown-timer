@@ -4,6 +4,7 @@ import type { Snapshot } from "./api.ts";
 import {
   alertView,
   closeHint,
+  lockView,
   metaText,
   miniLabel,
   primaryAction,
@@ -18,6 +19,7 @@ function snap(partial: Partial<Snapshot>): Snapshot {
     mode: "normal",
     stage: "work",
     phase: "idle",
+    strict: false,
     durationMs: 25 * MIN,
     remainingMs: 25 * MIN,
     rounds: 0,
@@ -39,6 +41,14 @@ describe("statusText", () => {
     assert.equal(statusText(snap({ ...eye, stage: "rest", phase: "running" })), "远眺休息中");
     assert.equal(statusText(snap({ ...eye, stage: "rest", phase: "finished" })), "休息结束");
   });
+
+  it("强制护眼模式显示专属状态文字", () => {
+    const strict = { mode: "eyeCare", strict: true } as const;
+    assert.equal(statusText(snap({ ...strict, phase: "idle" })), "等待解锁");
+    assert.equal(statusText(snap({ ...strict, phase: "running" })), "强制专注中");
+    assert.equal(statusText(snap({ ...strict, stage: "rest", phase: "running" })), "锁屏休息中");
+    assert.equal(statusText(snap({ ...strict, stage: "rest", phase: "finished" })), "休息结束");
+  });
 });
 
 describe("primaryAction", () => {
@@ -51,6 +61,11 @@ describe("primaryAction", () => {
     assert.equal(
       primaryAction(snap({ mode: "eyeCare", stage: "rest", phase: "finished" })).label,
       "下一轮",
+    );
+    assert.equal(
+      primaryAction(snap({ mode: "eyeCare", stage: "rest", phase: "finished", strict: true }))
+        .label,
+      "开始下一轮",
     );
   });
 
@@ -88,6 +103,22 @@ describe("metaText", () => {
       "已完成 1 轮",
     );
   });
+
+  it("强制护眼模式提示锁屏休息时刻和解锁提示", () => {
+    const strict = { mode: "eyeCare", strict: true, durationMs: 20 * MIN } as const;
+    assert.equal(
+      metaText(snap({ ...strict, phase: "idle" }), 20 * MIN, now),
+      "解锁桌面后自动开始 20 分钟专注",
+    );
+    assert.equal(
+      metaText(snap({ ...strict, phase: "running" }), 20 * MIN, now),
+      "第 1 轮 · 14:20 锁屏休息",
+    );
+    assert.equal(
+      metaText(snap({ ...strict, stage: "rest", phase: "running", rounds: 1 }), 10_000, now),
+      "看向 6 米（20 英尺）外的物体",
+    );
+  });
 });
 
 describe("alertView", () => {
@@ -116,6 +147,28 @@ describe("alertView", () => {
     assert.equal(done.kind, "alarm");
     assert.equal(done.title, "休息结束");
     assert.equal(done.primary?.label, "下一轮");
+  });
+});
+
+describe("lockView", () => {
+  it("20 秒锁屏休息中显示倒计时与紧急解锁提示", () => {
+    const view = lockView(
+      snap({ mode: "eyeCare", stage: "rest", phase: "running", strict: true, rounds: 2 }),
+    );
+    assert.equal(view.kind, "rest");
+    assert.equal(view.countdown, true);
+    assert.equal(view.title, "让眼睛休息一下");
+    assert.equal(view.roundText, "已完成第 2 轮专注");
+  });
+
+  it("休息结束后切换为确认开始下一轮", () => {
+    const view = lockView(
+      snap({ mode: "eyeCare", stage: "rest", phase: "finished", strict: true, rounds: 2 }),
+    );
+    assert.equal(view.kind, "done");
+    assert.equal(view.countdown, false);
+    assert.equal(view.title, "休息结束，是否开始下一轮？");
+    assert.equal(view.roundText, "已完成 2 轮专注");
   });
 });
 

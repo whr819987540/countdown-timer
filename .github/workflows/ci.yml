@@ -270,6 +270,55 @@ jobs:
             throw '点击「退出程序」后进程仍在运行'
           }
 
+      # 强制护眼模式测试：承接上一步已保存的强制护眼设置，以 --hidden（模拟开机自启）和缩短时长启动，
+      # 覆盖自动进入 20-20-20、全屏锁屏、防关闭、长按 2 秒紧急解锁、开始下一轮与关闭强制模式
+      - name: 强制护眼测试
+        shell: pwsh
+        run: |
+          $log = Join-Path $PWD 'e2e/screenshots/msedgedriver-strict.log'
+
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
+          $env:COUNTDOWN_TEST_EYE_CARE = '5,12'
+          $app = Start-Process -FilePath $env:APP_EXE -ArgumentList '--hidden' -PassThru
+          Remove-Item Env:\WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+          Remove-Item Env:\COUNTDOWN_TEST_EYE_CARE
+          $cdp = $null
+          for ($i = 0; $i -lt 60 -and -not $cdp; $i++) {
+            try { $cdp = Invoke-RestMethod 'http://127.0.0.1:9222/json/version' -TimeoutSec 2 } catch { Start-Sleep 1 }
+          }
+          if (-not $cdp) {
+            Write-Host "程序进程：$(if ($app.HasExited) { "已退出，退出码 $($app.ExitCode)" } else { '运行中' })"
+            throw '强制护眼测试：WebView2 调试端口 9222 未打开'
+          }
+
+          $driver = Start-Process -FilePath $env:NATIVE_DRIVER -PassThru `
+            -ArgumentList '--port=4444', '--verbose', "--log-path=$log"
+          $ready = $false
+          for ($i = 0; $i -lt 60 -and -not $ready; $i++) {
+            $tcp = [System.Net.Sockets.TcpClient]::new()
+            try { $ready = $tcp.ConnectAsync('127.0.0.1', 4444).Wait(500) -and $tcp.Connected } catch {} finally { $tcp.Dispose() }
+            if (-not $ready) { Start-Sleep -Milliseconds 500 }
+          }
+          if (-not $ready) { throw 'msedgedriver 未能启动' }
+
+          $failed = $false
+          try {
+            $env:APP_PID = $app.Id
+            node e2e/strict.ts 127.0.0.1:9222
+            $failed = $LASTEXITCODE -ne 0
+          } finally {
+            Stop-Process -Id $driver.Id -Force -ErrorAction SilentlyContinue
+            if ($failed) { Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 60 | Out-Host }
+          }
+          if ($failed) {
+            Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+            throw '强制护眼测试失败（截图与驱动日志见构建产物 e2e-screenshots）'
+          }
+          if (-not $app.WaitForExit(10000)) {
+            Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+            throw '强制护眼测试：点击「退出程序」后进程仍在运行'
+          }
+
       - name: 上传截图与驱动日志
         if: always()
         uses: actions/upload-artifact@v7

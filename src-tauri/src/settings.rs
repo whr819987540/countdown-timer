@@ -28,6 +28,8 @@ pub struct Settings {
     pub mini_on_start: bool,
     /// 悬浮窗上次所在位置（物理像素），下次打开时沿用
     pub mini_position: Option<(i32, i32)>,
+    /// 强制护眼模式：开机且未锁屏时自动进入 20-20-20，专注结束全屏锁屏休息 20 秒
+    pub strict_eye_care: bool,
 }
 
 impl Default for Settings {
@@ -40,6 +42,7 @@ impl Default for Settings {
             auto_update: true,
             mini_on_start: true,
             mini_position: None,
+            strict_eye_care: false,
         }
     }
 }
@@ -100,6 +103,7 @@ mod tests {
             auto_update: false,
             mini_on_start: false,
             mini_position: Some((-1200, 40)),
+            strict_eye_care: true,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
@@ -119,6 +123,7 @@ mod tests {
         assert!(settings.auto_update);
         assert!(settings.mini_on_start);
         assert_eq!(settings.mini_position, None);
+        assert!(!settings.strict_eye_care);
 
         fs::write(&path, "not json").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());

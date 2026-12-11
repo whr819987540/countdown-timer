@@ -36,6 +36,9 @@ const ui = {
   primaryIcon: byId<SVGUseElement>("primary-icon"),
   primaryLabel: byId("primary-label"),
   secondary: byId<HTMLButtonElement>("secondary"),
+  secondaryIcon: byId<SVGUseElement>("secondary-icon"),
+  secondaryLabel: byId("secondary-label"),
+  strictBadge: byId("strict-badge"),
   trayHint: byId("tray-hint"),
   updateBanner: byId<HTMLButtonElement>("update-banner"),
   updateBannerText: byId("update-banner-text"),
@@ -43,6 +46,7 @@ const ui = {
   openSettings: byId<HTMLButtonElement>("open-settings"),
   toMini: byId<HTMLButtonElement>("to-mini"),
   closeSettings: byId<HTMLButtonElement>("close-settings"),
+  optStrict: byId<HTMLInputElement>("opt-strict"),
   optSound: byId<HTMLInputElement>("opt-sound"),
   optTray: byId<HTMLInputElement>("opt-tray"),
   optAutostart: byId<HTMLInputElement>("opt-autostart"),
@@ -71,6 +75,7 @@ let snapshot: Snapshot = {
   mode: "normal",
   stage: "work",
   phase: "idle",
+  strict: false,
   durationMs: 0,
   remainingMs: 0,
   rounds: 0,
@@ -95,6 +100,7 @@ function applySnapshot(next: Snapshot): void {
     // 停止后把编辑器恢复为刚才使用的时长，方便直接再次开始
     writeEditor(next.durationMs);
   }
+  ui.optStrict.checked = next.strict;
   renderPhase();
   renderClock();
   renderUpdate();
@@ -121,22 +127,27 @@ function isEditing(): boolean {
 }
 
 function renderPhase(): void {
-  const { mode, stage, phase } = snapshot;
+  const { mode, stage, phase, strict } = snapshot;
   const idle = phase === "idle";
   const editing = isEditing();
   ui.app.dataset.mode = mode;
   ui.app.dataset.stage = stage;
   ui.app.dataset.phase = phase;
+  ui.app.dataset.strict = String(strict);
+  ui.strictBadge.hidden = !strict;
   setText(ui.status, statusText(snapshot));
   ui.editor.hidden = !editing;
   ui.display.hidden = editing;
   ui.presets.inert = !editing;
-  ui.secondary.hidden = idle;
-  ui.toMini.hidden = idle;
+  ui.primary.hidden = strict && phase === "running";
+  ui.secondary.hidden = !strict && idle;
+  setText(ui.secondaryLabel, strict ? "关闭强制模式" : "停止");
+  ui.secondaryIcon.setAttribute("href", strict ? "#i-lock-open" : "#i-stop");
+  ui.toMini.hidden = idle || (strict && stage === "rest");
   renderHint();
   for (const radio of modeRadios) {
     radio.checked = radio.value === mode;
-    radio.disabled = !idle;
+    radio.disabled = !idle || strict;
   }
   const action = primaryAction(snapshot);
   setText(ui.primaryLabel, action.label);
@@ -267,9 +278,11 @@ async function onPrimary(): Promise<void> {
       break;
     }
     case "running":
+      if (snapshot.strict) return;
       await run(api.pause);
       break;
     case "paused":
+      if (snapshot.strict) return;
       await run(api.resume);
       break;
     case "finished":
@@ -280,7 +293,15 @@ async function onPrimary(): Promise<void> {
 
 ui.primary.addEventListener("click", () => void onPrimary());
 ui.toMini.addEventListener("click", () => void api.showMini());
-ui.secondary.addEventListener("click", () => void run(api.stop));
+ui.secondary.addEventListener("click", () => {
+  if (snapshot.strict) {
+    void run(async () => {
+      applySettings(await api.updateSettings({ strictEyeCare: false }));
+    });
+  } else {
+    void run(api.stop);
+  }
+});
 
 for (const radio of modeRadios) {
   radio.addEventListener("change", async () => {
@@ -293,7 +314,7 @@ for (const radio of modeRadios) {
 // ---------- 更新 ----------
 
 function renderUpdate(): void {
-  const view = updateView(updateStatus, snapshot.phase === "idle");
+  const view = updateView(updateStatus, snapshot.phase === "idle", snapshot.strict);
   ui.updateBanner.hidden = view.banner === undefined;
   ui.trayHint.hidden = view.banner !== undefined;
   if (view.banner) {
@@ -338,6 +359,7 @@ ui.updateAction.addEventListener("click", () => {
 // ---------- 设置 ----------
 
 function applySettings(settings: Settings): void {
+  ui.optStrict.checked = settings.strictEyeCare;
   ui.optSound.checked = settings.sound;
   ui.optTray.checked = settings.closeToTray;
   ui.optAutostart.checked = settings.autostart;
@@ -368,7 +390,7 @@ function setSettingsOpen(open: boolean): void {
 
 function bindSwitch(
   input: HTMLInputElement,
-  key: "sound" | "closeToTray" | "autostart" | "autoUpdate" | "miniOnStart",
+  key: "strictEyeCare" | "sound" | "closeToTray" | "autostart" | "autoUpdate" | "miniOnStart",
 ): void {
   input.addEventListener("change", async () => {
     showError(ui.settingsError, "");
@@ -381,6 +403,7 @@ function bindSwitch(
   });
 }
 
+bindSwitch(ui.optStrict, "strictEyeCare");
 bindSwitch(ui.optSound, "sound");
 bindSwitch(ui.optTray, "closeToTray");
 bindSwitch(ui.optAutostart, "autostart");

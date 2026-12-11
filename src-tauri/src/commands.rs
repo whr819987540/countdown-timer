@@ -53,6 +53,12 @@ pub fn stop(app: AppHandle) -> CommandResult {
     service::stop(&app).map_err(message)
 }
 
+/// 强制模式锁屏期间的紧急解锁：立即解除遮罩并重新开始新一轮 20 分钟专注。
+#[tauri::command]
+pub fn emergency_unlock(app: AppHandle) -> CommandResult {
+    service::emergency_unlock(&app).map_err(message)
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
@@ -61,6 +67,7 @@ pub struct SettingsView {
     close_to_tray: bool,
     auto_update: bool,
     mini_on_start: bool,
+    strict_eye_care: bool,
     /// 开机自启动的真实状态以注册表为准，不存进 settings.json
     autostart: bool,
 }
@@ -72,6 +79,7 @@ pub struct SettingsPatch {
     close_to_tray: Option<bool>,
     auto_update: Option<bool>,
     mini_on_start: Option<bool>,
+    strict_eye_care: Option<bool>,
     autostart: Option<bool>,
 }
 
@@ -82,6 +90,9 @@ pub fn get_settings(app: AppHandle) -> SettingsView {
 
 #[tauri::command]
 pub fn update_settings(app: AppHandle, patch: SettingsPatch) -> CommandResult<SettingsView> {
+    if let Some(enabled) = patch.strict_eye_care {
+        service::set_strict(&app, enabled)?;
+    }
     if let Some(enabled) = patch.autostart {
         let autolaunch = app.autolaunch();
         if autolaunch.is_enabled().unwrap_or(false) != enabled {
@@ -96,20 +107,26 @@ pub fn update_settings(app: AppHandle, patch: SettingsPatch) -> CommandResult<Se
     if patch.sound == Some(false) {
         sound::stop_alarm();
     }
-    app.state::<AppState>().update_settings(|settings| {
-        if let Some(sound) = patch.sound {
-            settings.sound = sound;
-        }
-        if let Some(close_to_tray) = patch.close_to_tray {
-            settings.close_to_tray = close_to_tray;
-        }
-        if let Some(auto_update) = patch.auto_update {
-            settings.auto_update = auto_update;
-        }
-        if let Some(mini_on_start) = patch.mini_on_start {
-            settings.mini_on_start = mini_on_start;
-        }
-    });
+    if patch.sound.is_some()
+        || patch.close_to_tray.is_some()
+        || patch.auto_update.is_some()
+        || patch.mini_on_start.is_some()
+    {
+        app.state::<AppState>().update_settings(|settings| {
+            if let Some(sound) = patch.sound {
+                settings.sound = sound;
+            }
+            if let Some(close_to_tray) = patch.close_to_tray {
+                settings.close_to_tray = close_to_tray;
+            }
+            if let Some(auto_update) = patch.auto_update {
+                settings.auto_update = auto_update;
+            }
+            if let Some(mini_on_start) = patch.mini_on_start {
+                settings.mini_on_start = mini_on_start;
+            }
+        });
+    }
     if patch.auto_update == Some(true) {
         // 刚打开自动检查时立即检查一次，不必等到下一个周期
         let app = app.clone();
@@ -126,6 +143,7 @@ fn settings_view(app: &AppHandle) -> SettingsView {
         close_to_tray: settings.close_to_tray,
         auto_update: settings.auto_update,
         mini_on_start: settings.mini_on_start,
+        strict_eye_care: settings.strict_eye_care,
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
     }
 }
